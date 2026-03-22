@@ -10,6 +10,7 @@ import org.springframework.samples.petclinic.blog.agents.SEOAgent;
 import org.springframework.samples.petclinic.blog.agents.WriterAgent;
 
 import javax.annotation.PostConstruct;
+import java.time.Duration;
 import java.util.logging.Logger;
 
 /**
@@ -37,19 +38,24 @@ public class BlogGeneratorService {
 
     @PostConstruct
     public void init() {
-        if (apiKey != null && !apiKey.isEmpty()) {
-            client = AnthropicOkHttpClient.builder()
-                .apiKey(apiKey)
-                .build();
-        } else {
-            client = AnthropicOkHttpClient.fromEnv();
-        }
+        String resolvedKey = (apiKey != null && !apiKey.isEmpty())
+            ? apiKey
+            : System.getenv("ANTHROPIC_API_KEY");
+
+        client = AnthropicOkHttpClient.builder()
+            .apiKey(resolvedKey != null ? resolvedKey : "")
+            .connectTimeout(Duration.ofSeconds(30))
+            .readTimeout(Duration.ofMinutes(3))
+            .writeTimeout(Duration.ofSeconds(30))
+            .build();
+
         researchAgent = new ResearchAgent(client);
         writerAgent   = new WriterAgent(client);
         editorAgent   = new EditorAgent(client);
         seoAgent      = new SEOAgent(client);
 
-        logger.info("BlogGeneratorService initialized with 4 agents.");
+        logger.info("BlogGeneratorService initialized with 4 agents " +
+            "(connectTimeout=30s, readTimeout=3min, writeTimeout=30s).");
     }
 
     /**
@@ -65,25 +71,34 @@ public class BlogGeneratorService {
         String language       = request.getLanguage();
 
         BlogPost post = new BlogPost(topic);
+        long pipelineStart = System.currentTimeMillis();
 
         // Stage 1: Research
+        long t1 = System.currentTimeMillis();
         logger.info("=== Stage 1: Research ===");
         String researchNotes = researchAgent.research(topic, targetAudience, tone, language);
         post.setResearchNotes(researchNotes);
+        logger.info("=== Stage 1 klaar in " + elapsed(t1) + "s ===");
 
         // Stage 2: Write
+        long t2 = System.currentTimeMillis();
         logger.info("=== Stage 2: Write ===");
         String draft = writerAgent.write(topic, researchNotes, targetAudience, tone, language);
         post.setDraft(draft);
+        logger.info("=== Stage 2 klaar in " + elapsed(t2) + "s ===");
 
         // Stage 3: Edit
+        long t3 = System.currentTimeMillis();
         logger.info("=== Stage 3: Edit ===");
         String editedContent = editorAgent.edit(draft, topic, targetAudience, tone, language);
         post.setEditedContent(editedContent);
+        logger.info("=== Stage 3 klaar in " + elapsed(t3) + "s ===");
 
         // Stage 4: SEO Optimization
+        long t4 = System.currentTimeMillis();
         logger.info("=== Stage 4: SEO Optimization ===");
         SEOAgent.SEOResult seoResult = seoAgent.optimize(editedContent, topic, language);
+        logger.info("=== Stage 4 klaar in " + elapsed(t4) + "s ===");
 
         post.setTitle(seoResult.getTitle());
         post.setMetaDescription(seoResult.getMetaDescription());
@@ -91,7 +106,11 @@ public class BlogGeneratorService {
         post.setSlug(seoResult.getSlug());
         post.setFinalContent(seoResult.getOptimizedContent());
 
-        logger.info("=== Blog generation complete: \"" + post.getTitle() + "\" ===");
+        logger.info("=== Blog generation complete: \"" + post.getTitle() + "\" — totale tijd: " + elapsed(pipelineStart) + "s ===");
         return post;
+    }
+
+    private long elapsed(long startMillis) {
+        return (System.currentTimeMillis() - startMillis) / 1000;
     }
 }

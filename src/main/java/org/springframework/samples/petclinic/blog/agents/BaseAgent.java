@@ -6,6 +6,10 @@ import com.anthropic.models.messages.MessageCreateParams;
 import com.anthropic.models.messages.Model;
 import com.anthropic.models.messages.ThinkingConfigAdaptive;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.logging.Logger;
 
 /**
@@ -16,6 +20,9 @@ public abstract class BaseAgent {
 
     protected final Logger logger = Logger.getLogger(getClass().getName());
     protected final AnthropicClient client;
+
+    /** Maximum time in seconds to wait for a single Claude API call. */
+    private static final long CALL_TIMEOUT_SECONDS = 120;
 
     // morphe.eu context injected into every agent
     protected static final String MORPHE_CONTEXT =
@@ -29,9 +36,11 @@ public abstract class BaseAgent {
 
     /**
      * Sends a message to Claude Opus 4.6 with adaptive thinking and returns the text response.
+     * Throws a RuntimeException if the API call exceeds CALL_TIMEOUT_SECONDS.
      */
     protected String callClaude(String systemPrompt, String userMessage) {
-        logger.info("[" + getAgentName() + "] Calling Claude Opus 4.6...");
+        long startTime = System.currentTimeMillis();
+        logger.info("[" + getAgentName() + "] Calling Claude Opus 4.6... (timeout: " + CALL_TIMEOUT_SECONDS + "s)");
 
         MessageCreateParams params = MessageCreateParams.builder()
             .model(Model.CLAUDE_OPUS_4_6)
@@ -41,15 +50,37 @@ public abstract class BaseAgent {
             .addUserMessage(userMessage)
             .build();
 
-        Message response = client.messages().create(params);
+        try {
+            CompletableFuture<Message> future = CompletableFuture.supplyAsync(
+                () -> client.messages().create(params)
+            );
 
-        StringBuilder result = new StringBuilder();
-        response.content().stream()
-            .flatMap(block -> block.text().stream())
-            .forEach(textBlock -> result.append(textBlock.text()));
+            Message response = future.get(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-        logger.info("[" + getAgentName() + "] Response received (" + result.length() + " chars).");
-        return result.toString().trim();
+            StringBuilder result = new StringBuilder();
+            response.content().stream()
+                .flatMap(block -> block.text().stream())
+                .forEach(textBlock -> result.append(textBlock.text()));
+
+            long elapsed = (System.currentTimeMillis() - startTime) / 1000;
+            logger.info("[" + getAgentName() + "] Response received in " + elapsed + "s (" + result.length() + " chars).");
+            return result.toString().trim();
+
+        } catch (TimeoutException e) {
+            long elapsed = (System.currentTimeMillis() - startTime) / 1000;
+            logger.severe("[" + getAgentName() + "] TIMEOUT na " + elapsed + "s — API-aanroep overschreed " + CALL_TIMEOUT_SECONDS + " seconden!");
+            throw new RuntimeException(
+                "Claude API-aanroep time-out na " + CALL_TIMEOUT_SECONDS + "s voor agent: " + getAgentName(), e);
+
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Claude API-aanroep onderbroken voor agent: " + getAgentName(), e);
+
+        } catch (ExecutionException e) {
+            long elapsed = (System.currentTimeMillis() - startTime) / 1000;
+            logger.severe("[" + getAgentName() + "] Fout na " + elapsed + "s: " + e.getCause().getMessage());
+            throw new RuntimeException("Claude API-aanroep mislukt voor agent: " + getAgentName(), e.getCause());
+        }
     }
 
     public abstract String getAgentName();
